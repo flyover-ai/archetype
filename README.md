@@ -1,0 +1,1 @@
+archetype is the starter kit for Flyover AI repositories. A repository created from it is gated from birth: one local check, the same check in CI, and a template that can carry later fixes into every child.
