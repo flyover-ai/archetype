@@ -2,8 +2,10 @@
 # Install the pinned tools the gate runs.
 #
 # Versions and checksums come from scripts/pins.env and, for Rust, from
-# rust-toolchain.toml. A tool that is already the pinned version is left
-# alone. A tool that is present at a different version is an error.
+# rust-toolchain.toml. A tool already at the pin is left alone. A different
+# version elsewhere on PATH is shadowed by the pinned copy. The pinned copy
+# fails the install when it is the wrong version or when another copy would
+# still run first.
 
 set -euo pipefail
 
@@ -24,21 +26,40 @@ mkdir -p "$bindir"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-prepend_path() {
+force_front() {
     dir=$1
     if [ ! -d "$dir" ]; then
         return 0
     fi
     case ":${PATH}:" in
-        *":${dir}:"*) ;;
+        ":${dir}:"*) ;;
         *)
-            PATH="${dir}:${PATH}"
+            rest=$(printf '%s' "$PATH" | awk -v dir="$dir" '
+                BEGIN { RS = ":"; ORS = "" }
+                $0 == dir || $0 == "" { next }
+                {
+                    if (out != "") {
+                        out = out ":"
+                    }
+                    out = out $0
+                }
+                END { print out }
+            ')
+            PATH="${dir}${rest:+:$rest}"
             export PATH
+            hash -r
             ;;
     esac
     if [ -n "${GITHUB_PATH:-}" ] && ! grep -qx "$dir" "$GITHUB_PATH"; then
         printf '%s\n' "$dir" >> "$GITHUB_PATH"
     fi
+}
+
+install_dir_of() {
+    case "$1" in
+        rustup) printf '%s\n' "${HOME}/.cargo/bin" ;;
+        *) printf '%s\n' "$bindir" ;;
+    esac
 }
 
 file_sha256() {
@@ -164,10 +185,31 @@ install_from_archive() {
     done
 }
 
+pinned_version() {
+    name=$1
+    dest=$(install_dir_of "$name")
+    (
+        PATH="${dest}${PATH:+:$PATH}"
+        hash -r
+        tool_version "$name"
+    )
+}
+
 ensure_version() {
     name=$1
     expected=$2
+    dest=$(install_dir_of "$name")
+    force_front "$bindir"
+    force_front "$dest"
     hash -r
+    pinned="${dest}/${name}"
+    if [ -e "$pinned" ]; then
+        found=$(command -v "$name" || true)
+        if [ "$found" != "$pinned" ]; then
+            printf '%s at %s shadows %s\n' "$name" "${found:-nowhere}" "$pinned" >&2
+            exit 1
+        fi
+    fi
     if ! command -v "$name" >/dev/null 2>&1; then
         printf 'missing %s after install\n' "$name" >&2
         exit 1
@@ -182,19 +224,28 @@ ensure_version() {
 present_or_install() {
     name=$1
     expected=$2
+    dest=$(install_dir_of "$name")
+    pinned="${dest}/${name}"
+    if [ -e "$pinned" ]; then
+        actual=$(pinned_version "$name")
+        if ! version_matches "$actual" "$expected"; then
+            printf '%s at %s is %s; the pin is %s\n' \
+                "$name" "$pinned" "$actual" "$expected" >&2
+            exit 1
+        fi
+        return 0
+    fi
     if command -v "$name" >/dev/null 2>&1; then
         actual=$(tool_version "$name")
         if version_matches "$actual" "$expected"; then
             return 0
         fi
-        printf '%s is %s; the pin is %s\n' "$name" "$actual" "$expected" >&2
-        exit 1
     fi
     return 1
 }
 
-prepend_path "$bindir"
-prepend_path "${HOME}/.cargo/bin"
+force_front "$bindir"
+force_front "${HOME}/.cargo/bin"
 triple=$(host_triple)
 
 install_rust() {
@@ -204,7 +255,7 @@ install_rust() {
             "${work}/rustup-init" "$sha"
         chmod 755 "${work}/rustup-init"
         "${work}/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
-        prepend_path "${HOME}/.cargo/bin"
+        force_front "${HOME}/.cargo/bin"
     fi
     ensure_version rustup "$RUSTUP_VERSION"
     rustup show >/dev/null

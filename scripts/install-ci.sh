@@ -2,9 +2,12 @@
 # Install the pinned tools the kit gate runs.
 #
 # Versions and checksums come from scripts/pins.env, except yamllint, whose
-# pin is scripts/yamllint-requirements.txt. A tool that is already the pinned
-# version is left alone. A tool that is present at a different version is an
-# error.
+# pin is scripts/yamllint-requirements.txt, and uv, whose pin is
+# template/scripts/pins.env. The yamllint interpreter is
+# template/.python-version. A tool already at the pin is left alone. A
+# different version elsewhere on PATH is shadowed by the pinned copy in the
+# bindir. The pinned copy fails the install when it is the wrong version or
+# when another copy would still run first.
 
 set -euo pipefail
 
@@ -13,22 +16,36 @@ cd -- "$root"
 
 # shellcheck source=SCRIPTDIR/pins.env
 source "$root/scripts/pins.env"
+# shellcheck source=SCRIPTDIR/../template/scripts/pins.env
+source "$root/template/scripts/pins.env"
 
 bindir="${HOME}/.local/bin"
 mkdir -p "$bindir"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-prepend_path() {
+force_front() {
     dir=$1
     if [ ! -d "$dir" ]; then
         return 0
     fi
     case ":${PATH}:" in
-        *":${dir}:"*) ;;
+        ":${dir}:"*) ;;
         *)
-            PATH="${dir}:${PATH}"
+            rest=$(printf '%s' "$PATH" | awk -v dir="$dir" '
+                BEGIN { RS = ":"; ORS = "" }
+                $0 == dir || $0 == "" { next }
+                {
+                    if (out != "") {
+                        out = out ":"
+                    }
+                    out = out $0
+                }
+                END { print out }
+            ')
+            PATH="${dir}${rest:+:$rest}"
             export PATH
+            hash -r
             ;;
     esac
     if [ -n "${GITHUB_PATH:-}" ] && ! grep -qx "$dir" "$GITHUB_PATH"; then
@@ -127,10 +144,28 @@ install_archive() {
     done
 }
 
+pinned_version() {
+    name=$1
+    (
+        PATH="${bindir}${PATH:+:$PATH}"
+        hash -r
+        "$name" --version 2>&1 || true
+    )
+}
+
 ensure_version() {
     name=$1
     expected=$2
+    force_front "$bindir"
     hash -r
+    pinned="${bindir}/${name}"
+    if [ -e "$pinned" ]; then
+        found=$(command -v "$name" || true)
+        if [ "$found" != "$pinned" ]; then
+            printf '%s at %s shadows %s\n' "$name" "${found:-nowhere}" "$pinned" >&2
+            exit 1
+        fi
+    fi
     if ! command -v "$name" >/dev/null 2>&1; then
         printf 'missing %s after install\n' "$name" >&2
         exit 1
@@ -145,18 +180,26 @@ ensure_version() {
 present_or_install() {
     name=$1
     expected=$2
+    pinned="${bindir}/${name}"
+    if [ -e "$pinned" ]; then
+        actual=$(pinned_version "$name")
+        if ! version_matches "$actual" "$expected"; then
+            printf '%s at %s is %s; the pin is %s\n' \
+                "$name" "$pinned" "$actual" "$expected" >&2
+            exit 1
+        fi
+        return 0
+    fi
     if command -v "$name" >/dev/null 2>&1; then
         actual=$("$name" --version 2>&1 || true)
         if version_matches "$actual" "$expected"; then
             return 0
         fi
-        printf '%s is %s; the pin is %s\n' "$name" "$actual" "$expected" >&2
-        exit 1
     fi
     return 1
 }
 
-prepend_path "$bindir"
+force_front "$bindir"
 kind=$(host_kind)
 triple=x86_64-unknown-linux-gnu
 if [ "$kind" = darwin ]; then
@@ -202,9 +245,14 @@ if [ -z "$yamllint_version" ]; then
     exit 1
 fi
 if ! present_or_install yamllint "$yamllint_version"; then
-    uv python install 3.14.10
+    python_version=$(tr -d '[:space:]' < template/.python-version)
+    if [ -z "$python_version" ]; then
+        printf 'template/.python-version is empty\n' >&2
+        exit 1
+    fi
+    uv python install "$python_version"
     venv="${HOME}/.cache/archetype/yamllint"
-    uv venv --python 3.14.10 --clear "$venv"
+    uv venv --python "$python_version" --clear "$venv"
     uv pip install --python "${venv}/bin/python" --require-hashes \
         -r scripts/yamllint-requirements.txt
     ln -sfn "${venv}/bin/yamllint" "${bindir}/yamllint"
