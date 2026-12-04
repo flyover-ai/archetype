@@ -8,8 +8,12 @@
 
 set -euo pipefail
 
+work=
 finish() {
     status=$?
+    if [ -n "${work:-}" ]; then
+        rm -rf "$work"
+    fi
     if [ "$status" -gt 2 ]; then
         exit 1
     fi
@@ -26,6 +30,53 @@ cd -- "$root"
 
 # shellcheck source=SCRIPTDIR/pins.env
 source "$root/scripts/pins.env"
+# shellcheck source=SCRIPTDIR/../template/scripts/pins.env
+source "$root/template/scripts/pins.env"
+
+check_pin_drift() {
+    copier_min=$(sed -n 's/^_min_copier_version: "\([^"]*\)"/\1/p' copier.yml)
+    if [ "$copier_min" != "$COPIER_VERSION" ]; then
+        printf 'copier.yml _min_copier_version is %s; the pin is %s\n' \
+            "$copier_min" "$COPIER_VERSION" >&2
+        exit 1
+    fi
+    other=$(grep -E '[0-9]+\.[0-9]+\.[0-9]+' copier.yml \
+        | grep -v "\"${COPIER_VERSION}\"" || true)
+    if [ -n "$other" ]; then
+        printf 'copier.yml states a version other than %s\n' "$COPIER_VERSION" >&2
+        exit 1
+    fi
+    flat=$(tr '\n' ' ' < README.md)
+    case "$flat" in
+        *"pinned at ${COPIER_VERSION}"*) ;;
+        *)
+            printf 'README.md does not pin Copier at %s\n' "$COPIER_VERSION" >&2
+            exit 1
+            ;;
+    esac
+    if ! grep -q "copier@${COPIER_VERSION} copy" README.md \
+        || ! grep -q "copier@${COPIER_VERSION} update" README.md; then
+        printf 'README.md copier commands do not use %s\n' "$COPIER_VERSION" >&2
+        exit 1
+    fi
+    other=$(grep -oE 'copier@[0-9]+\.[0-9]+\.[0-9]+' README.md \
+        | grep -v "copier@${COPIER_VERSION}" || true)
+    if [ -n "$other" ]; then
+        printf 'README.md states another Copier pin\n' >&2
+        exit 1
+    fi
+    if grep -q '^UV_' scripts/pins.env; then
+        printf 'uv is pinned only in template/scripts/pins.env\n' >&2
+        exit 1
+    fi
+    if grep -q 'python install [0-9]' scripts/install-ci.sh \
+        || grep -q -- '--python [0-9]' scripts/install-ci.sh; then
+        printf 'scripts/install-ci.sh hardcodes a Python version\n' >&2
+        exit 1
+    fi
+}
+
+check_pin_drift
 
 require_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
@@ -148,6 +199,23 @@ commit_child() {
         commit -m 'Start read boundary' >/dev/null
 }
 
+strip_github() {
+    name=
+    for name in $(env | awk -F= '/^GITHUB_/ { print $1 }'); do
+        unset "$name"
+    done
+}
+
+run_in_child() {
+    dest=$1
+    shift
+    (
+        cd "$dest"
+        strip_github
+        "$@"
+    )
+}
+
 run_child() {
     language=$1
     dest=$2
@@ -162,11 +230,11 @@ run_child() {
     yamllint -c .yamllint.yaml "$dest/.github/workflows/ci.yml"
     commit_child "$dest"
     printf 'install %s child\n' "$language"
-    (cd "$dest" && bash scripts/install-ci.sh)
+    run_in_child "$dest" bash scripts/install-ci.sh
     printf 'portable %s child\n' "$language"
-    (cd "$dest" && bash scripts/check.sh portable)
+    run_in_child "$dest" bash scripts/check.sh portable
     printf 'full %s child\n' "$language"
-    (cd "$dest" && bash scripts/check.sh full)
+    run_in_child "$dest" bash scripts/check.sh full
     if [ "$language" = python ]; then
         also=$(sed -n 's/^PYTHON_ALSO=//p' "$dest/scripts/pins.env")
         if [ -z "$also" ]; then
@@ -174,10 +242,22 @@ run_child() {
             exit 1
         fi
         printf 'portable %s child on %s\n' "$language" "$also"
-        (cd "$dest" && ARCHETYPE_PYTHON="$also" bash scripts/check.sh portable)
+        (
+            cd "$dest"
+            strip_github
+            ARCHETYPE_PYTHON="$also" bash scripts/check.sh portable
+        )
     fi
+    printf 'base ref %s child\n' "$language"
+    (
+        cd "$dest"
+        strip_github
+        export GITHUB_BASE_REF=main
+        bash scripts/check.sh full
+    )
 }
 
-run_child rust /tmp/archetype-rust
-run_child python /tmp/archetype-python
+work=$(mktemp -d)
+run_child rust "${work}/rust"
+run_child python "${work}/python"
 printf '%s\n' 'kit gate passed'

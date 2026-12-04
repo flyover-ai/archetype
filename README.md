@@ -28,3 +28,7 @@ uvx copier@9.19.1 update
 Keep `.copier-answers.yml` committed. `scripts/check.sh` is the gate in the
 child and in this repository. Hosted CI runs that script. It is corroboration,
 not a second gate.
+
+As of 4 December 2026, crapper and dryer are not in the gate. Both score Rust
+and Python, crapper for a CRAP score below 10 and dryer for duplication below
+0.8, and neither publishes a checksummed release this repository can pin.
