@@ -236,6 +236,17 @@ check_survivor_ids() {
     rm -f "$got" "$want"
 }
 
+# cargo-mutants copies the tree and builds in that copy, then deletes the copy.
+# Cargo sends those builds to CARGO_TARGET_DIR when it is set, and a later
+# cargo test can run the mutant. Unset it so the copy's own target is used.
+run_cargo_mutants() {
+    printf '%s\n' 'cargo mutants builds in its copy, not CARGO_TARGET_DIR'
+    (
+        unset CARGO_TARGET_DIR
+        cargo mutants "$@"
+    )
+}
+
 rerun_rust_mutant() {
     name=$1
     rust_verdict=
@@ -245,7 +256,7 @@ rerun_rust_mutant() {
         fresh=$(mktemp -d)
         printf 'isolated rerun %s try %s\n' "$name" "$try"
         set +e
-        cargo mutants --colors=never --timeout-multiplier 10 --minimum-test-timeout 1 \
+        run_cargo_mutants --colors=never --timeout-multiplier 10 --minimum-test-timeout 1 \
             --re "$escaped" --cargo-arg=--locked -o "$fresh"
         set -e
         timeouts=$(list_lines "$fresh/mutants.out/timeout.txt")
@@ -294,7 +305,7 @@ run_rust_mutants() {
     printf '%s\n' 'cleared mutants.out before cargo mutants'
     rm -rf mutants.out mutants.out.old
     set +e
-    cargo mutants --colors=never --cargo-arg=--locked "${args[@]}"
+    run_cargo_mutants --colors=never --cargo-arg=--locked "${args[@]}"
     code=$?
     set -e
     if [ ! -f mutants.out/missed.txt ] || [ ! -f mutants.out/timeout.txt ]; then

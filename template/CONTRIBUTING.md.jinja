@@ -25,7 +25,9 @@ requires 3.14 or newer and is tested on 3.14 and 3.15.
 {% endif %}
 
 Full mode, for Rust, runs `cargo mutants` on the library sources that differ
-from the base revision. For Python it runs mutmut. A timeout or a suspicious
+from the base revision. That command builds in a copy of the tree, with
+`CARGO_TARGET_DIR` unset, so a later `cargo test` cannot run a mutant binary.
+For Python it runs mutmut. A timeout or a suspicious
 mutant is rerun alone, up to three times, from a fresh mutants directory, with
 a timeout of about ten times the clean suite. A kill or a timeout is killed. A
 passing suite is a survivor. Anything still undecided fails the gate.

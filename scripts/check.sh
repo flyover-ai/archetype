@@ -258,6 +258,15 @@ run_child() {
 }
 
 work=$(mktemp -d)
+# One target directory for every Rust stage. cargo mutants must not write
+# into it; the child gate unsets CARGO_TARGET_DIR for that command. When the
+# caller already exported a directory, the stages share that one.
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+    export CARGO_TARGET_DIR="${work}/cargo-target"
+    mkdir -p "$CARGO_TARGET_DIR"
+fi
+printf 'rust stages share CARGO_TARGET_DIR %s\n' "$CARGO_TARGET_DIR"
 run_child rust "${work}/rust"
+unset CARGO_TARGET_DIR
 run_child python "${work}/python"
 printf '%s\n' 'kit gate passed'
