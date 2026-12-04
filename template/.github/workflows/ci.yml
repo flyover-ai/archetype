@@ -30,9 +30,10 @@ jobs:
       - name: Fetch the pull request base
         if: github.event_name == 'pull_request'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          git -c "http.extraheader=AUTHORIZATION: bearer ${GITHUB_TOKEN}" \
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')" \
             fetch --no-tags --depth=1 origin \
             "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
