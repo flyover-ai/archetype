@@ -1,4 +1,0 @@
-# Inverting `read == 0` in read_at_most does not return; it spins on an
-# empty reader. The empty-reader test would fail if that loop ended.
-# cargo-mutants records a timeout instead, so that one mutation is excluded.
-exclude_re = ["replace == with != in read_at_most"]

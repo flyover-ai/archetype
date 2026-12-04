@@ -13,8 +13,13 @@
 
 set -euo pipefail
 
+pyproject_backup=
 finish() {
     status=$?
+    if [ -n "${pyproject_backup:-}" ] && [ -f "${pyproject_backup}" ]; then
+        cp "${pyproject_backup}" pyproject.toml
+        rm -f "${pyproject_backup}"
+    fi
     if [ "$status" -gt 2 ]; then
         exit 1
     fi
@@ -184,6 +189,85 @@ rust_coverage_percent() {
         < target/coverage.json
 }
 
+list_lines() {
+    file=$1
+    if [ -f "$file" ]; then
+        awk 'NF { n++ } END { print n + 0 }' "$file"
+    else
+        printf '0\n'
+    fi
+}
+
+check_survivor_ids() {
+    got=$1
+    want=$(mktemp)
+    if [ ! -f scripts/mutants-survivors.txt ]; then
+        printf 'missing scripts/mutants-survivors.txt\n' >&2
+        rm -f "$got"
+        exit 1
+    fi
+    awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { next }
+        {
+            tab = index($0, "\t")
+            if (tab == 0) {
+                printf "survivor line has no argument tab: %s\n", $0 > "/dev/stderr"
+                exit 1
+            }
+            id = substr($0, 1, tab - 1)
+            reason = substr($0, tab + 1)
+            if (reason == "") {
+                printf "survivor %s has no argument\n", id > "/dev/stderr"
+                exit 1
+            }
+            if (seen[id]++) {
+                printf "survivor %s is listed twice\n", id > "/dev/stderr"
+                exit 1
+            }
+            print id
+        }
+    ' scripts/mutants-survivors.txt | sort > "$want"
+    if ! diff -u "$want" "$got"; then
+        printf 'scripts/mutants-survivors.txt does not match the mutants that survived\n' >&2
+        rm -f "$got" "$want"
+        exit 1
+    fi
+    rm -f "$got" "$want"
+}
+
+rerun_rust_mutant() {
+    name=$1
+    rust_verdict=
+    escaped=$(python3 -c 'import re,sys; print("^" + re.escape(sys.argv[1]) + "$")' "$name")
+    try=1
+    while [ "$try" -le 3 ]; do
+        fresh=$(mktemp -d)
+        printf 'isolated rerun %s try %s\n' "$name" "$try"
+        set +e
+        cargo mutants --colors=never --timeout-multiplier 10 --minimum-test-timeout 1 \
+            --re "$escaped" --cargo-arg=--locked -o "$fresh"
+        set -e
+        timeouts=$(list_lines "$fresh/mutants.out/timeout.txt")
+        caught=$(list_lines "$fresh/mutants.out/caught.txt")
+        missed=$(list_lines "$fresh/mutants.out/missed.txt")
+        rm -rf "$fresh"
+        if [ "$timeouts" -gt 0 ] || [ "$caught" -gt 0 ]; then
+            printf 'isolated rerun settled %s as killed\n' "$name"
+            rust_verdict=killed
+            return 0
+        fi
+        if [ "$missed" -gt 0 ]; then
+            printf 'isolated rerun settled %s as survived\n' "$name"
+            rust_verdict=survived
+            return 0
+        fi
+        printf 'isolated rerun of %s try %s had no verdict\n' "$name" "$try" >&2
+        try=$((try + 1))
+    done
+    rust_verdict=undecided
+}
+
 run_rust_mutants() {
     require_cmd cargo-mutants
     require_version cargo-mutants "$CARGO_MUTANTS_VERSION" "$(tool_version cargo-mutants)"
@@ -207,7 +291,38 @@ run_rust_mutants() {
         args+=(--file "$path")
     done < "$list"
     rm -f "$list"
-    cargo mutants --cargo-arg=--locked "${args[@]}"
+    printf '%s\n' 'cleared mutants.out before cargo mutants'
+    rm -rf mutants.out mutants.out.old
+    set +e
+    cargo mutants --colors=never --cargo-arg=--locked "${args[@]}"
+    code=$?
+    set -e
+    if [ ! -f mutants.out/missed.txt ] || [ ! -f mutants.out/timeout.txt ]; then
+        printf 'cargo mutants exited %s and wrote no outcomes\n' "$code" >&2
+        exit 1
+    fi
+    got=$(mktemp)
+    awk 'NF { print }' mutants.out/missed.txt | sort -u > "$got"
+    while IFS= read -r name || [ -n "$name" ]; do
+        [ -n "$name" ] || continue
+        rerun_rust_mutant "$name"
+        case "$rust_verdict" in
+            killed) ;;
+            survived) printf '%s\n' "$name" >> "$got" ;;
+            undecided)
+                printf 'mutant %s is undecided\n' "$name" >&2
+                rm -f "$got"
+                exit 1
+                ;;
+            *)
+                printf 'mutant %s is undecided\n' "$name" >&2
+                rm -f "$got"
+                exit 1
+                ;;
+        esac
+    done < mutants.out/timeout.txt
+    sort -u -o "$got" "$got"
+    check_survivor_ids "$got"
 }
 
 python_coverage_percent() {
@@ -217,12 +332,128 @@ python_coverage_percent() {
         < target/coverage.json
 }
 
+point_mutants_dir() {
+    dest=$1
+    pyproject_backup=$(mktemp)
+    cp pyproject.toml "$pyproject_backup"
+    uv run python -c '
+import pathlib, sys
+dest = sys.argv[1]
+path = pathlib.Path("pyproject.toml")
+text = path.read_text()
+needle = "mutants_dir = \"mutants\""
+if needle not in text:
+    raise SystemExit("pyproject.toml does not name mutants_dir")
+path.write_text(text.replace(needle, "mutants_dir = \"%s\"" % dest, 1))
+' "$dest"
+}
+
+mutmut_rows() {
+    awk '
+        /^[[:space:]]/ && /: / {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            id = line
+            sub(/: [^:]*$/, "", id)
+            status = line
+            sub(/^.*: /, "", status)
+            printf "%s\t%s\n", id, status
+        }
+    ' "$1"
+}
+
+rerun_python_mutant() {
+    id=$1
+    limit=$2
+    python_verdict=
+    try=1
+    while [ "$try" -le 3 ]; do
+        rm -rf "$mutdir"
+        printf 'isolated rerun %s try %s\n' "$id" "$try"
+        set +e
+        uv run python - "$limit" uv run mutmut run "$id" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+limit = float(sys.argv[1])
+cmd = sys.argv[2:]
+proc = subprocess.Popen(cmd, start_new_session=True)
+try:
+    rc = proc.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    rc = 124
+sys.exit(rc)
+PY
+        rc=$?
+        set -e
+        if [ "$rc" -eq 124 ]; then
+            printf 'isolated rerun settled %s as killed\n' "$id"
+            python_verdict=killed
+            return 0
+        fi
+        mkdir -p target
+        uv run mutmut results > target/mutmut-isolated.txt
+        status=$(mutmut_rows target/mutmut-isolated.txt | awk -F '\t' -v id="$id" '$1 == id { print $2; exit }')
+        case "$status" in
+            killed | "caught by type check")
+                printf 'isolated rerun settled %s as killed\n' "$id"
+                python_verdict=killed
+                return 0
+                ;;
+            survived)
+                printf 'isolated rerun settled %s as survived\n' "$id"
+                python_verdict=survived
+                return 0
+                ;;
+            timeout)
+                printf 'isolated rerun settled %s as killed\n' "$id"
+                python_verdict=killed
+                return 0
+                ;;
+            *)
+                printf 'isolated rerun of %s try %s had no verdict (%s)\n' \
+                    "$id" "$try" "${status:-exit ${rc}}" >&2
+                ;;
+        esac
+        try=$((try + 1))
+    done
+    python_verdict=undecided
+}
+
 run_mutmut() {
     require_version mutmut "$(py_pin mutmut)" "$(uv run mutmut --version 2>&1 || true)"
+    tag=$(uv run python -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+    mutdir="mutants-py${tag}"
+    case "$mutdir" in
+        mutants-py[0-9]*.[0-9]*) ;;
+        *)
+            printf 'refusing mutants dir %s\n' "$mutdir" >&2
+            exit 1
+            ;;
+    esac
+    point_mutants_dir "$mutdir"
+    printf 'cleared %s before mutmut\n' "$mutdir"
+    rm -rf "$mutdir" mutants mutants-py*
+    start=$(date +%s)
+    uv run pytest -q
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$elapsed" -lt 1 ]; then
+        elapsed=1
+    fi
+    limit=$((elapsed * 10))
+    printf 'clean suite %ss; isolated limit %ss\n' "$elapsed" "$limit"
     set +e
     uv run mutmut run
     code=$?
     set -e
+    if [ -d mutants ] && [ ! -d "$mutdir" ]; then
+        printf 'mutmut wrote mutants/ instead of %s\n' "$mutdir" >&2
+        exit 1
+    fi
     mkdir -p target
     if ! uv run mutmut results > target/mutmut-results.txt; then
         printf 'mutmut results failed\n' >&2
@@ -232,45 +463,36 @@ run_mutmut() {
         printf 'mutmut run exited %s and reported no results\n' "$code" >&2
         exit 1
     fi
-    if grep -E ': (timeout|no tests|suspicious|segfault|not checked|check was interrupted)([[:space:]]|$)' \
-        target/mutmut-results.txt; then
-        printf 'mutmut reported a result the survivors file cannot excuse\n' >&2
-        exit 1
-    fi
     got=$(mktemp)
-    want=$(mktemp)
-    awk '
-        /: survived$/ {
-            line = $0
-            sub(/^[[:space:]]+/, "", line)
-            sub(/: survived$/, "", line)
-            print line
-        }
-    ' target/mutmut-results.txt | sort -u > "$got"
-    awk '
-        /^[[:space:]]*#/ { next }
-        /^[[:space:]]*$/ { next }
-        {
-            id = $1
-            reason = substr($0, length($1) + 1)
-            sub(/^[[:space:]]+/, "", reason)
-            if (reason == "") {
-                printf "survivor %s has no reason\n", id > "/dev/stderr"
+    : > "$got"
+    while IFS="$(printf '\t')" read -r id status; do
+        [ -n "$id" ] || continue
+        case "$status" in
+            killed | skipped | "caught by type check") ;;
+            survived) printf '%s\n' "$id" >> "$got" ;;
+            timeout | suspicious)
+                rerun_python_mutant "$id" "$limit"
+                case "$python_verdict" in
+                    killed) ;;
+                    survived) printf '%s\n' "$id" >> "$got" ;;
+                    *)
+                        printf 'mutant %s is undecided\n' "$id" >&2
+                        rm -f "$got"
+                        exit 1
+                        ;;
+                esac
+                ;;
+            *)
+                printf 'mutant %s is undecided (%s)\n' "$id" "$status" >&2
+                rm -f "$got"
                 exit 1
-            }
-            if (seen[id]++) {
-                printf "survivor %s is listed twice\n", id > "/dev/stderr"
-                exit 1
-            }
-            print id
-        }
-    ' scripts/mutants-survivors.txt | sort > "$want"
-    if ! diff -u "$want" "$got"; then
-        printf 'scripts/mutants-survivors.txt does not match the mutants that survived\n' >&2
-        rm -f "$got" "$want"
-        exit 1
-    fi
-    rm -f "$got" "$want"
+                ;;
+        esac
+    done <<EOF
+$(mutmut_rows target/mutmut-results.txt)
+EOF
+    sort -u -o "$got" "$got"
+    check_survivor_ids "$got"
 }
 
 check_rust() {

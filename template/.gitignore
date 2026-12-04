@@ -10,5 +10,6 @@ __pycache__/
 .coverage
 htmlcov/
 mutants/
+mutants-*/
 *.egg-info
 dist/

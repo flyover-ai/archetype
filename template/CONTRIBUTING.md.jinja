@@ -25,8 +25,13 @@ requires 3.14 or newer and is tested on 3.14 and 3.15.
 {% endif %}
 
 Full mode, for Rust, runs `cargo mutants` on the library sources that differ
-from the base revision. For Python it runs mutmut and requires
-`scripts/mutants-survivors.txt` to name each survivor and the reason it remains.
+from the base revision. For Python it runs mutmut. A timeout or a suspicious
+mutant is rerun alone, up to three times, from a fresh mutants directory, with
+a timeout of about ten times the clean suite. A kill or a timeout is killed. A
+passing suite is a survivor. Anything still undecided fails the gate.
+`scripts/mutants-survivors.txt` lists only survivors, each id, a tab, and the
+argument that no input distinguishes it. The Python mutants directory is
+`mutants-py<major>.<minor>` and is cleared before the run.
 
 A missing tool is a failure. The gate does not skip a check the tool would have
 performed.

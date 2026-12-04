@@ -1,4 +1,4 @@
-# Copier 9.19.1. Questions are the only answers a child records.
+# Questions are the only answers a child records. The Copier pin is scripts/pins.env.
 _subdirectory: template
 _min_copier_version: "9.19.1"
 _templates_suffix: .jinja
@@ -137,4 +137,3 @@ _exclude:
   - "{% if language != 'python' %}/pyproject.toml{% endif %}"
   - "{% if language != 'python' %}/uv.lock{% endif %}"
   - "{% if language != 'python' %}/.python-version{% endif %}"
-  - "{% if language != 'python' %}/scripts/mutants-survivors.txt{% endif %}"

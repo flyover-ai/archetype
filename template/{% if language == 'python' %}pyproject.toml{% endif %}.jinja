@@ -90,6 +90,7 @@ exhaustive = true
 
 [tool.mutmut]
 source_paths = ["src"]
+mutants_dir = "mutants"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/{{ project_module }}"]
