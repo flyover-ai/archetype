@@ -120,6 +120,24 @@ scan_markers() {
     fi
 }
 
+require_answers() {
+    language=$1
+    dest=$2
+    answers="$dest/.copier-answers.yml"
+    if [ ! -f "$answers" ]; then
+        printf 'rendered %s has no .copier-answers.yml\n' "$language" >&2
+        exit 1
+    fi
+    if ! grep -q '^_commit: ' "$answers"; then
+        printf 'rendered %s answers omit the template commit\n' "$language" >&2
+        exit 1
+    fi
+    if ! grep -q '^_src_path: ' "$answers"; then
+        printf 'rendered %s answers omit the template path\n' "$language" >&2
+        exit 1
+    fi
+}
+
 commit_child() {
     dest=$1
     git -C "$dest" init -b main >/dev/null
@@ -135,6 +153,7 @@ run_child() {
     dest=$2
     render "$language" "$dest"
     scan_markers "$dest"
+    require_answers "$language" "$dest"
     printf 'shellcheck %s child\n' "$language"
     shellcheck -x "$dest"/scripts/*.sh
     printf 'actionlint %s child\n' "$language"
