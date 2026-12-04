@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# The kit gate. It renders both languages and runs each child's gate.
+#
+# Exit codes:
+#   0  the gate passed
+#   1  a check failed, a tool is missing, or a tool has the wrong version
+#   2  the invocation is wrong
+
+set -euo pipefail
+
+finish() {
+    status=$?
+    if [ "$status" -gt 2 ]; then
+        exit 1
+    fi
+}
+trap finish EXIT
+
+if [ "$#" -ne 0 ]; then
+    printf '%s\n' 'Usage: scripts/check.sh' >&2
+    exit 2
+fi
+
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$root"
+
+# shellcheck source=SCRIPTDIR/pins.env
+source "$root/scripts/pins.env"
+
+require_cmd() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        printf 'missing %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
+version_matches() {
+    actual=$1
+    expected=$2
+    escaped=$(printf '%s' "$expected" | sed 's/[.]/\\./g')
+    grep -Eq "(^|[^0-9])${escaped}([^0-9]|$)" <<< "$actual"
+}
+
+require_version() {
+    label=$1
+    expected=$2
+    actual=$3
+    if ! version_matches "$actual" "$expected"; then
+        printf '%s reports %s; the pin is %s\n' "$label" "$actual" "$expected" >&2
+        exit 1
+    fi
+}
+
+require_cmd uv
+require_cmd uvx
+require_cmd shellcheck
+require_cmd actionlint
+require_cmd yamllint
+require_cmd git
+require_version uv "$UV_VERSION" "$(uv --version 2>&1 || true)"
+require_version shellcheck "$SHELLCHECK_VERSION" "$(shellcheck --version 2>&1 || true)"
+require_version actionlint "$ACTIONLINT_VERSION" "$(actionlint --version 2>&1 || true)"
+yamllint_version=$(sed -n 's/^yamllint==\([0-9.]*\).*/\1/p' scripts/yamllint-requirements.txt | head -n 1)
+require_version yamllint "$yamllint_version" "$(yamllint --version 2>&1 || true)"
+copier_version=$(uvx "copier@${COPIER_VERSION}" --version 2>&1 || true)
+require_version copier "$COPIER_VERSION" "$copier_version"
+
+printf '%s\n' 'shellcheck kit scripts'
+shellcheck -x scripts/check.sh scripts/install-ci.sh
+printf '%s\n' 'shellcheck template scripts'
+shellcheck -x \
+    template/scripts/check.sh \
+    template/scripts/install-ci.sh \
+    template/scripts/coverage-floor.sh \
+    template/scripts/check-rulings.sh \
+    template/scripts/git-base.sh
+
+printf '%s\n' 'actionlint workflows'
+actionlint -no-color .github/workflows/ci.yml
+actionlint -no-color template/.github/workflows/ci.yml
+
+printf '%s\n' 'yamllint'
+yamllint -c .yamllint.yaml \
+    .yamllint.yaml \
+    .github/workflows/ci.yml \
+    copier.yml \
+    template/.github/workflows/ci.yml
+
+render() {
+    language=$1
+    dest=$2
+    rm -rf "$dest"
+    printf 'render %s into %s\n' "$language" "$dest"
+    uvx "copier@${COPIER_VERSION}" copy --defaults \
+        --data project_name='Read Boundary' \
+        --data project_slug=read-boundary \
+        --data description='Typed file reads for a new Flyover repository.' \
+        --data language="$language" \
+        --data github_owner=flyover-ai \
+        "$root" "$dest"
+}
+
+scan_markers() {
+    dest=$1
+    status=0
+    while IFS= read -r file; do
+        if grep -q $'\0' "$file" 2>/dev/null; then
+            continue
+        fi
+        # GitHub expressions are ${{ ... }} and are not Copier markers.
+        # shellcheck disable=SC2016
+        hits=$(sed 's/\${{[^}]*}}//g' "$file" | grep -nE '\{[{%#]' || true)
+        if [ -n "$hits" ]; then
+            printf 'unrendered template marker in %s\n%s\n' "$file" "$hits" >&2
+            status=1
+        fi
+    done < <(find "$dest" -type f -not -path '*/.git/*')
+    if [ "$status" -ne 0 ]; then
+        exit 1
+    fi
+}
+
+commit_child() {
+    dest=$1
+    git -C "$dest" init -b main >/dev/null
+    git -C "$dest" add -A
+    git -C "$dest" \
+        -c user.name='Gregory Gelfond' \
+        -c user.email='gregory_gelfond@fastmail.com' \
+        commit -m 'Start read boundary' >/dev/null
+}
+
+run_child() {
+    language=$1
+    dest=$2
+    render "$language" "$dest"
+    scan_markers "$dest"
+    printf 'shellcheck %s child\n' "$language"
+    shellcheck -x "$dest"/scripts/*.sh
+    printf 'actionlint %s child\n' "$language"
+    actionlint -no-color "$dest/.github/workflows/ci.yml"
+    printf 'yamllint %s child\n' "$language"
+    yamllint -c .yamllint.yaml "$dest/.github/workflows/ci.yml"
+    commit_child "$dest"
+    printf 'install %s child\n' "$language"
+    (cd "$dest" && bash scripts/install-ci.sh)
+    printf 'portable %s child\n' "$language"
+    (cd "$dest" && bash scripts/check.sh portable)
+    printf 'full %s child\n' "$language"
+    (cd "$dest" && bash scripts/check.sh full)
+    if [ "$language" = python ]; then
+        also=$(sed -n 's/^PYTHON_ALSO=//p' "$dest/scripts/pins.env")
+        if [ -z "$also" ]; then
+            printf 'python pins do not name PYTHON_ALSO\n' >&2
+            exit 1
+        fi
+        printf 'portable %s child on %s\n' "$language" "$also"
+        (cd "$dest" && ARCHETYPE_PYTHON="$also" bash scripts/check.sh portable)
+    fi
+}
+
+run_child rust /tmp/archetype-rust
+run_child python /tmp/archetype-python
+printf '%s\n' 'kit gate passed'
