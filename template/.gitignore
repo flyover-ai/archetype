@@ -1,0 +1,15 @@
+/target/
+**/*.rs.bk
+mutants.out/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+mutants/
+mutants-*/
+*.egg-info
+dist/

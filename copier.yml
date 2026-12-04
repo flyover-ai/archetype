@@ -1,0 +1,139 @@
+# Questions are the only answers a child records. The Copier pin is scripts/pins.env.
+_subdirectory: template
+_min_copier_version: "9.19.1"
+_templates_suffix: .jinja
+
+project_name:
+  type: str
+  help: Name people see. Letters, digits, spaces, periods, underscores, and hyphens.
+  validator: |-
+    {%- set letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" -%}
+    {%- set ok = letters + "0123456789 ._-" -%}
+    {%- if project_name | length < 2 or project_name | length > 80 -%}
+    Project name must be 2 to 80 characters.
+    {%- elif project_name[0] not in letters -%}
+    Project name must start with a letter.
+    {%- elif project_name[-1] == " " or project_name[0] == " " -%}
+    Project name must not start or end with a space.
+    {%- else -%}
+    {%- set ns = namespace(bad=false) -%}
+    {%- for ch in project_name -%}
+    {%- if ch not in ok -%}
+    {%- set ns.bad = true -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- if ns.bad -%}
+    Project name must contain only letters, digits, spaces, periods, underscores, and hyphens.
+    {%- endif -%}
+    {%- endif -%}
+
+project_slug:
+  type: str
+  help: Repository and package name. Lowercase letters, digits, and hyphens.
+  default: "{{ project_name | lower | replace(' ', '-') | replace('_', '-') | replace('.', '-') }}"
+  validator: |-
+    {%- set letters = "abcdefghijklmnopqrstuvwxyz" -%}
+    {%- set tail = letters + "0123456789" -%}
+    {%- set ok = tail + "-" -%}
+    {%- set module = project_slug | replace("-", "_") -%}
+    {%- set reserved = [
+      "and", "as", "assert", "async", "await", "break", "case", "class", "const",
+      "continue", "crate", "def", "del", "dyn", "elif", "else", "enum", "except",
+      "extern", "false", "finally", "fn", "for", "from", "global", "if", "impl",
+      "import", "in", "is", "lambda", "let", "loop", "match", "mod", "move",
+      "mut", "not", "or", "pass", "pub", "raise", "ref", "return", "self",
+      "static", "struct", "super", "trait", "true", "try", "type", "unsafe",
+      "use", "where", "while", "with", "yield"
+    ] -%}
+    {%- if project_slug | length < 2 or project_slug | length > 64 -%}
+    Slug must be 2 to 64 characters.
+    {%- elif project_slug[0] not in letters -%}
+    Slug must start with a lowercase letter.
+    {%- elif project_slug[-1] not in tail -%}
+    Slug must end with a lowercase letter or a digit.
+    {%- elif project_slug in reserved or module in reserved -%}
+    Slug is a reserved word in Rust or Python. Choose another name.
+    {%- else -%}
+    {%- set ns = namespace(bad=false) -%}
+    {%- for ch in project_slug -%}
+    {%- if ch not in ok -%}
+    {%- set ns.bad = true -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- if ns.bad -%}
+    Slug must contain only lowercase letters, digits, and hyphens.
+    {%- endif -%}
+    {%- endif -%}
+
+description:
+  type: str
+  help: One sentence, 8 to 200 characters, with no quotes or braces.
+  validator: |-
+    {%- if description | length < 8 or description | length > 200 -%}
+    Description must be 8 to 200 characters.
+    {%- elif "\n" in description or "\r" in description -%}
+    Description must be a single line.
+    {%- else -%}
+    {%- set ns = namespace(bad=false) -%}
+    {%- for ch in description -%}
+    {%- if ch in "\"\\{}<>" -%}
+    {%- set ns.bad = true -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- if ns.bad -%}
+    Description must not contain quotes, backslashes, braces, or angle brackets.
+    {%- endif -%}
+    {%- endif -%}
+
+language:
+  type: str
+  help: Implementation language.
+  choices:
+    - rust
+    - python
+  default: rust
+
+github_owner:
+  type: str
+  help: GitHub login that will own the repository.
+  default: flyover-ai
+  validator: |-
+    {%- set letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" -%}
+    {%- set ok = letters + "-" -%}
+    {%- if github_owner | length < 1 or github_owner | length > 39 -%}
+    GitHub owner must be 1 to 39 characters.
+    {%- elif github_owner[0] not in letters or github_owner[-1] not in letters -%}
+    GitHub owner must start and end with a letter or digit.
+    {%- else -%}
+    {%- set ns = namespace(bad=false) -%}
+    {%- for ch in github_owner -%}
+    {%- if ch not in ok -%}
+    {%- set ns.bad = true -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- if ns.bad -%}
+    GitHub owner must contain only letters, digits, and hyphens.
+    {%- endif -%}
+    {%- endif -%}
+
+project_module:
+  type: str
+  when: false
+  help: Import name derived from the slug.
+  default: "{{ project_slug | replace('-', '_') }}"
+
+_exclude:
+  - "{% if language != 'rust' %}/crates{% endif %}"
+  - "{% if language != 'rust' %}/crates/**{% endif %}"
+  - "{% if language != 'rust' %}/clippy.toml{% endif %}"
+  - "{% if language != 'rust' %}/rust-toolchain.toml{% endif %}"
+  - "{% if language != 'rust' %}/Cargo.lock{% endif %}"
+  - "{% if language != 'rust' %}/.cargo{% endif %}"
+  - "{% if language != 'rust' %}/.cargo/**{% endif %}"
+  - "{% if language != 'python' %}/src{% endif %}"
+  - "{% if language != 'python' %}/src/**{% endif %}"
+  - "{% if language != 'python' %}/tests{% endif %}"
+  - "{% if language != 'python' %}/tests/**{% endif %}"
+  - "{% if language != 'python' %}/pyproject.toml{% endif %}"
+  - "{% if language != 'python' %}/uv.lock{% endif %}"
+  - "{% if language != 'python' %}/.python-version{% endif %}"

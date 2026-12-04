@@ -1,0 +1,169 @@
+"""Hostile files and the properties of the read boundary."""
+
+from __future__ import annotations
+
+import errno
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from {{ project_module }} import MAX_TEXT_BYTES, ReadCause, ReadError, read_bytes, read_text
+
+
+def test_a_missing_path_is_missing(tmp_path: Path) -> None:
+    """A path that is not on disk is a missing-file fault."""
+    path = tmp_path / "absent"
+    fault = _expect_fault(path)
+    assert fault.cause is ReadCause.MISSING
+    assert fault.path == path
+    assert fault.detail == "no such file"
+
+
+def test_a_directory_is_a_directory(tmp_path: Path) -> None:
+    """A directory is not a file."""
+    fault = _expect_fault(tmp_path)
+    assert fault.cause is ReadCause.DIRECTORY
+    assert fault.path == tmp_path
+    assert fault.detail == "is a directory"
+
+
+def test_an_empty_file_reads_as_an_empty_string(tmp_path: Path) -> None:
+    """An empty file is empty text."""
+    path = tmp_path / "empty"
+    path.write_bytes(b"")
+    assert read_text(path) == ""
+
+
+def test_invalid_utf8_names_the_first_bad_byte(tmp_path: Path) -> None:
+    """A non-UTF-8 byte names its offset."""
+    path = tmp_path / "bad"
+    path.write_bytes(b"ab\xff")
+    fault = _expect_fault(path)
+    assert fault.cause is ReadCause.INVALID_UTF8
+    assert fault.path == path
+    assert fault.detail == "is not valid UTF-8, valid up to byte 2"
+
+
+def test_a_file_at_the_limit_is_read(tmp_path: Path) -> None:
+    """A file of exactly the limit is returned."""
+    path = tmp_path / "full"
+    path.write_bytes(b"x" * MAX_TEXT_BYTES)
+    assert read_bytes(path) == b"x" * MAX_TEXT_BYTES
+
+
+def test_a_file_over_the_limit_is_too_large(tmp_path: Path) -> None:
+    """One byte past the limit is too large."""
+    path = tmp_path / "over"
+    path.write_bytes(b"x" * (MAX_TEXT_BYTES + 1))
+    fault = _expect_fault(path)
+    assert fault.cause is ReadCause.TOO_LARGE
+    assert fault.path == path
+    assert fault.detail == f"is larger than {MAX_TEXT_BYTES} bytes"
+
+
+def test_a_zero_limit_accepts_only_an_empty_file(tmp_path: Path) -> None:
+    """A limit of zero accepts an empty file and rejects one byte."""
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert read_bytes(empty, limit=0) == b""
+    one = tmp_path / "one"
+    one.write_bytes(b"x")
+    fault = _expect_fault_bytes(one, limit=0)
+    assert fault.cause is ReadCause.TOO_LARGE
+
+
+def test_a_negative_limit_is_rejected(tmp_path: Path) -> None:
+    """A negative limit is a caller error, not a file fault."""
+    path = tmp_path / "note"
+    path.write_bytes(b"x")
+    with pytest.raises(ValueError, match=r"^limit must be zero or positive$"):
+        read_bytes(path, limit=-1)
+
+
+def test_a_path_through_a_file_is_another_cause(tmp_path: Path) -> None:
+    """A path whose parent is a file keeps the other-cause fault."""
+    parent = tmp_path / "file"
+    parent.write_bytes(b"x")
+    path = parent / "child"
+    fault = _expect_fault(path)
+    assert fault.cause is ReadCause.OTHER
+    assert fault.path == path
+    assert fault.detail == f"NotADirectoryError: {os.strerror(errno.ENOTDIR)}"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="mode bits and symlinks are posix")
+def test_mode_000_is_permission_denied_unless_root(tmp_path: Path) -> None:
+    """Mode 000 is permission denied, except for root, where it is not observable."""
+    path = tmp_path / "secret"
+    path.write_bytes(b"secret")
+    path.chmod(0)
+    if os.geteuid() == 0:
+        assert read_text(path) == "secret"
+        pytest.skip("running as root; mode 000 is still readable")
+    with pytest.raises(ReadError) as caught:
+        read_text(path)
+    error = caught.value
+    _assert_message(error)
+    assert error.cause is ReadCause.PERMISSION_DENIED
+    assert error.path == path
+    assert error.detail == "permission denied"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symbolic links are posix")
+def test_a_symlink_loop_is_a_loop(tmp_path: Path) -> None:
+    """A symlink that points at itself is a loop."""
+    path = tmp_path / "loop"
+    path.symlink_to("loop")
+    fault = _expect_fault(path)
+    assert fault.cause is ReadCause.SYMLINK_LOOP
+    assert fault.path == path
+    assert fault.detail == "is a symbolic-link loop"
+
+
+def test_read_text_honors_a_caller_limit(tmp_path: Path) -> None:
+    """read_text passes its limit through to the byte read."""
+    path = tmp_path / "one"
+    path.write_bytes(b"x")
+    fault = _expect_fault_text(path, limit=0)
+    assert fault.cause is ReadCause.TOO_LARGE
+    assert fault.path == path
+    assert fault.detail == "is larger than 0 bytes"
+
+
+@given(text=st.text(max_size=80))
+def test_unicode_text_round_trips(text: str) -> None:
+    """Text that fits in the limit survives a write and a read."""
+    encoded = text.encode("utf-8")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "note"
+        path.write_bytes(encoded)
+        assert read_text(path) == text
+
+
+def _expect_fault(path: Path) -> ReadError:
+    with pytest.raises(ReadError) as caught:
+        read_text(path)
+    _assert_message(caught.value)
+    return caught.value
+
+
+def _assert_message(error: ReadError) -> None:
+    assert str(error) == f"cannot read {error.path}: {error.detail}"
+
+
+def _expect_fault_text(path: Path, *, limit: int) -> ReadError:
+    with pytest.raises(ReadError) as caught:
+        read_text(path, limit=limit)
+    _assert_message(caught.value)
+    return caught.value
+
+
+def _expect_fault_bytes(path: Path, *, limit: int) -> ReadError:
+    with pytest.raises(ReadError) as caught:
+        read_bytes(path, limit=limit)
+    _assert_message(caught.value)
+    return caught.value

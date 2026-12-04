@@ -1,0 +1,8 @@
+disallowed-methods = [
+    { path = "std::fs::read", reason = "use the read boundary" },
+    { path = "std::fs::read_to_string", reason = "use the read boundary" },
+    { path = "std::fs::File::open", reason = "use the read boundary" },
+    { path = "std::fs::OpenOptions::open", reason = "use the read boundary" },
+    { path = "std::io::Read::read_to_string", reason = "use the read boundary" },
+    { path = "std::io::Read::read_to_end", reason = "use the read boundary" },
+]
