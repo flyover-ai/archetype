@@ -1,0 +1,21 @@
+# {{ project_name }}
+
+{{ description }}
+
+The license is MIT OR Apache-2.0, copyright Gregory Gelfond.
+
+`scripts/check.sh` is the gate. `scripts/check.sh full` adds mutation testing.
+Hosted CI runs that same script and is corroboration, not a second gate.
+
+{% if language == "rust" -%}
+The library crate is `crates/{{ project_slug }}`. [`read_text`](crates/{{ project_slug }}/src/boundary.rs)
+is the only file read. It returns the text or a fault that names the path and
+the cause.
+{% else -%}
+The library lives in `src/{{ project_module }}`. `read_text` and `read_bytes`
+are the only file reads. They raise `ReadError`, which names the path and the
+cause.
+{% endif %}
+
+The repository URL this template assumes is
+`https://github.com/{{ github_owner }}/{{ project_slug }}`.

@@ -1,0 +1,51 @@
+# Contributing
+
+`scripts/check.sh` is the gate. Run it from the repository root. With no
+argument it runs the portable gate. `scripts/check.sh full` also runs mutation
+testing. The exit codes are at the top of that script.
+
+Hosted CI runs `scripts/check.sh full` on Ubuntu and macOS. That run
+corroborates the local gate. It is not a second definition of the checks.
+
+{% if language == "rust" -%}
+The portable gate formats with rustfmt, denies warnings under clippy (including
+pedantic and `disallowed_methods`), tests the locked workspace, builds docs
+with warnings denied, checks every ruling file, and applies the coverage
+floor. The Rust version lives only in `rust-toolchain.toml`. The coverage floor
+lives only in `scripts/coverage-floor.txt`. Tool versions that the installer
+checks live only in `scripts/pins.env`.
+{% else -%}
+The portable gate formats and lints with ruff, typechecks with mypy and
+pyright in strict mode, checks import contracts, runs pytest, checks every
+ruling file, and applies the coverage floor. Python tool versions live only in
+`pyproject.toml`, and `uv.lock` fixes the build. The coverage floor lives only
+in `scripts/coverage-floor.txt`. The uv installer pin lives only in
+`scripts/pins.env`. The default interpreter is `.python-version`; the package
+requires 3.14 or newer and is tested on 3.14 and 3.15.
+{% endif %}
+
+Full mode, for Rust, runs `cargo mutants` on the library sources that differ
+from the base revision. For Python it runs mutmut and requires
+`scripts/mutants-survivors.txt` to name each survivor and the reason it remains.
+
+A missing tool is a failure. The gate does not skip a check the tool would have
+performed.
+
+## Commits
+
+Author and committer are Gregory Gelfond <gregory_gelfond@fastmail.com>.
+The subject is an imperative sentence of about 50 characters, with no prefix
+and no trailer. History stays linear: rebase onto the base branch and merge by
+rebase. Do not merge with a merge commit.
+
+## Rulings
+
+Decisions that outlive a change are recorded in `docs/rulings/`, using
+`docs/rulings/0000-template.md`. `scripts/check.sh` checks the shape of every
+ruling file.
+
+## Updating the kit
+
+This repository was copied from the archetype template. Keep
+`.copier-answers.yml` committed and run `copier update` when the template
+gains a fix. The invocation is the one in the archetype README.
