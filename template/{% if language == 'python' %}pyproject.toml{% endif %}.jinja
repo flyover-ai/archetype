@@ -1,0 +1,95 @@
+[project]
+name = "{{ project_slug }}"
+version = "0.1.0"
+description = "{{ description }}"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Gregory Gelfond", email = "gregory_gelfond@fastmail.com" }]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "coverage==7.18.0",
+    "hypothesis==6.170.28",
+    "import-linter==2.17",
+    "mutmut==3.10.0",
+    "mypy==2.4.1",
+    "pyright==1.1.414",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", # The formatter owns trailing commas.
+    "CPY001", # Copyright lives in LICENSE-MIT and LICENSE-APACHE.
+    "D203", # D211: no blank line before a class docstring.
+    "D213", # D212: the docstring summary is the first line.
+    "ISC001", # The formatter owns implicit string concatenation.
+    "TC003", # Path is part of the public signatures, so the import stays at runtime.
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"builtins.open" = { msg = "Call the read boundary." }
+"io.open" = { msg = "Call the read boundary." }
+"pathlib.Path.open" = { msg = "Call the read boundary." }
+"pathlib.Path.read_bytes" = { msg = "Call the read boundary." }
+"pathlib.Path.read_text" = { msg = "Call the read boundary." }
+
+[tool.ruff.lint.per-file-ignores]
+# Pytest states a proposition with assert.
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+disallow_any_unimported = true
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
+namespace_packages = true
+
+[tool.pyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.14"
+include = ["src", "tests"]
+extraPaths = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["{{ project_module }}"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.importlinter]
+root_packages = ["{{ project_module }}"]
+
+[[tool.importlinter.contracts]]
+name = "Library layers are exhaustive"
+type = "layers"
+containers = ["{{ project_module }}"]
+layers = [
+    "read",
+]
+exhaustive = true
+
+[tool.mutmut]
+source_paths = ["src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{ project_module }}"]

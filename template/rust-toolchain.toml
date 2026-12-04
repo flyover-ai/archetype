@@ -1,0 +1,6 @@
+[toolchain]
+# Coverage uses llvm-cov from the llvm-tools component. The channel is the
+# only statement of the Rust version.
+channel = "1.100.1"
+components = ["clippy", "rustfmt", "llvm-tools"]
+profile = "minimal"

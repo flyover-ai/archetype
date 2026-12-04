@@ -1,0 +1,195 @@
+//! Hostile files, each test one proposition about [`read_text`](read_boundary::read_text).
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+use {{ project_module }}::{MAX_TEXT_BYTES, ReadCause, ReadFault, read_text};
+
+#[test]
+fn a_missing_path_is_missing() {
+    let scratch = Scratch::new("missing");
+    let path = scratch.path().join("absent");
+    let fault = expect_fault(&path);
+    assert_eq!(fault.cause(), &ReadCause::Missing);
+    assert_eq!(fault.path(), path.as_path());
+    assert!(fault.to_string().contains("no such file"), "{fault}");
+}
+
+#[test]
+fn a_directory_is_a_directory() {
+    let scratch = Scratch::new("directory");
+    let fault = expect_fault(scratch.path());
+    assert_eq!(fault.cause(), &ReadCause::Directory);
+    assert!(fault.to_string().contains("is a directory"), "{fault}");
+}
+
+#[test]
+fn an_empty_file_reads_as_an_empty_string() {
+    let scratch = Scratch::new("empty");
+    let path = scratch.path().join("empty");
+    fs::write(&path, b"").unwrap();
+    assert_eq!(read_text(&path).expect("empty file"), "");
+}
+
+#[test]
+fn ascii_text_round_trips() {
+    let scratch = Scratch::new("round");
+    for text in ["a", "hello\n", " "] {
+        let path = scratch.path().join("note");
+        fs::write(&path, text.as_bytes()).unwrap();
+        assert_eq!(read_text(&path).expect("ascii"), text);
+    }
+}
+
+#[test]
+fn invalid_utf8_names_the_first_bad_byte() {
+    let scratch = Scratch::new("utf8");
+    let path = scratch.path().join("bad");
+    fs::write(&path, b"ab\xff").unwrap();
+    let fault = expect_fault(&path);
+    assert_eq!(fault.cause(), &ReadCause::InvalidUtf8 { valid_up_to: 2 });
+}
+
+#[test]
+fn a_file_at_the_limit_is_read() {
+    let scratch = Scratch::new("limit");
+    let path = scratch.path().join("full");
+    write_bytes(&path, usize_len(MAX_TEXT_BYTES));
+    let text = read_text(&path).expect("file at the limit");
+    assert_eq!(text.len(), usize_len(MAX_TEXT_BYTES));
+}
+
+#[test]
+fn a_file_over_the_limit_is_too_large() {
+    let scratch = Scratch::new("over");
+    let path = scratch.path().join("over");
+    write_bytes(&path, usize_len(MAX_TEXT_BYTES) + 1);
+    let fault = expect_fault(&path);
+    assert_eq!(
+        fault.cause(),
+        &ReadCause::TooLarge {
+            limit: MAX_TEXT_BYTES
+        }
+    );
+}
+
+#[test]
+fn a_path_through_a_file_keeps_the_other_kind() {
+    let scratch = Scratch::new("notdir");
+    let file = scratch.path().join("file");
+    fs::write(&file, b"x").unwrap();
+    let path = file.join("child");
+    let fault = expect_fault(&path);
+    match fault.cause() {
+        ReadCause::Other { kind, detail } => {
+            assert!(!kind.is_empty(), "{detail}");
+            assert!(fault.to_string().contains(kind), "{fault}");
+        }
+        other => panic!("expected another kind, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mode_000_is_permission_denied_unless_root() {
+    let scratch = Scratch::new("mode");
+    let path = scratch.path().join("secret");
+    fs::write(&path, b"secret").unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o000);
+    fs::set_permissions(&path, permissions).unwrap();
+    match read_text(&path) {
+        Err(fault) => {
+            assert_eq!(fault.cause(), &ReadCause::PermissionDenied);
+            assert!(fault.to_string().contains("permission denied"), "{fault}");
+        }
+        Ok(text) => {
+            assert_eq!(text, "secret");
+            assert!(
+                running_as_root(),
+                "mode 000 was readable for a process that is not root"
+            );
+            eprintln!("skipped: running as root; mode 000 is still readable");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_loop_is_a_loop() {
+    let scratch = Scratch::new("loop");
+    let path = scratch.path().join("loop");
+    std::os::unix::fs::symlink("loop", &path).unwrap();
+    let fault = expect_fault(&path);
+    assert_eq!(fault.cause(), &ReadCause::SymlinkLoop);
+    assert!(fault.to_string().contains("symbolic-link loop"), "{fault}");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn the_hostile_matrix_requires_unix() {
+    panic!("mode 000 and symbolic-link loops require a unix host");
+}
+
+fn expect_fault(path: &Path) -> ReadFault {
+    read_text(path).expect_err("the read should fail")
+}
+
+fn write_bytes(path: &Path, len: usize) {
+    let mut file = fs::File::create(path).unwrap();
+    let chunk = vec![b'x'; 8_192];
+    let mut left = len;
+    while left > 0 {
+        let count = left.min(chunk.len());
+        file.write_all(&chunk[..count]).unwrap();
+        left -= count;
+    }
+}
+
+fn usize_len(limit: u64) -> usize {
+    usize::try_from(limit).expect("the text limit fits in usize")
+}
+
+fn running_as_root() -> bool {
+    let output = Command::new("id")
+        .arg("-u")
+        .output()
+        .expect("id -u reports the user");
+    output.status.success() && (output.stdout == b"0\n" || output.stdout == b"0\r\n")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        static TICK: AtomicU64 = AtomicU64::new(0);
+        let tick = TICK.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is after the unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "read-boundary-{label}-{}-{nanos}-{tick}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

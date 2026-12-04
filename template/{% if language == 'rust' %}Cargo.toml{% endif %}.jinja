@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/{{ project_slug }}"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Gregory Gelfond <gregory_gelfond@fastmail.com>"]
+version = "0.1.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+unused = "deny"
+unused_must_use = "deny"
+dead_code = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+disallowed_methods = "deny"
+# These two moved out of rustc. They still forbid #[allow] and a reason-less #[expect].
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
